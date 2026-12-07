@@ -51,6 +51,7 @@ padding:16px;
 font-size:24px;
 border-radius:14px;
 border:none;
+color:#0f172a;
 }
 
 .serverBox{
@@ -99,6 +100,7 @@ border-radius:14px;
 text-align:center;
 cursor:pointer;
 border:2px solid transparent;
+transition:transform 0.15s ease;
 }
 
 .item:hover{
@@ -197,7 +199,9 @@ color:#ffd166;
 <input
 id="keyword"
 class="searchInput"
-placeholder="输入角色名或武器名，例如：菲林斯 / 若水 / 溢彩心念">
+placeholder="输入角色名或武器名，例如：菲林斯 / 若水 / 溢彩心念"
+oninput="searchAccount()"
+>
 </div>
 
 <div class="serverBox">
@@ -234,7 +238,7 @@ style="background:linear-gradient(45deg,#dc2626,#ef4444);">
 // ==================== 1. 核心凭证与配置 ====================
 const SUPABASE_URL = "https://yhjndqlaklzlqlcryeno.supabase.co";
 
-// ⚠️注意：如果你去后台重新复制了更长、以 eyJ 开头的公开密钥（anon public key），请直接替换在下方双引号内
+// ⚠️ 若确认当前密钥无效或过期，请前往 Supabase 后台 Project Settings -> Data API / API Keys 重新复制公开密钥替换
 const SUPABASE_KEY = "sb_publishable_is-upvPPX51nbYIHAg-4cw_SoQABR6h";
 
 const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -252,127 +256,168 @@ const weapons = [
 "斫峰之刃","磐岩结绿","雾切之回光","波乱月白经津","圣显之钥","裁叶萃光","静水流涌之辉","有乐御簾切","苍古自由之誓","岩峰巡歌","苍耀","黑蚀","峰刃白铁","息燧之笛","松籁响起之时","赤角石溃杵","苇海信标","山王长牙","焚曜千阳","苇海巨斧","赦罪巨剑","贯虹之朔","护摩之杖","薙草之稻光","息灾","赤沙之杖","柔灯挽歌","香韵奏者","镇山之钉","尘世之锁","赤月之形","不灭月华","神乐之真意","千夜浮梦","图莱杜拉的回忆","碧落之珑","金流监督","万世流涌大典","冲浪时光","鹤鸣余音","祭星者之望","终末嗟叹之诗","飞雷之弦振","冬极白星","若水","猎人之径","最初的大魔术","白雨心弦","星鹫赤羽","血染荒城","狼的武功歌","天空之傲","裁断","风鹰剑","天空之翼","天空之卷","四风原典","溢彩心念","天空之刃","天空之脊","阿莫斯之弓","和璞鸢","帷间夜曲","支离轮光","朏魄含光","霜结的誓金枝","真语秘匣","灾悔","超越之匙","白湖冬羽","蝶变","漩流颂歌",
 ];
 
-// ==================== 3. 关键逻辑修复层 ====================
+// ==================== 3. 文本清洗与数据兼容层 ====================
 
-// 优化文本清洗，剔除由于意外加上括号和前后置符号导致的不匹配问题
-function cleanText(text){
-    return String(text || "")
-        .replace(/【/g,"")
-        .replace(/】/g,"")
-        .replace(/\[/g,"")
-        .replace(/\]/g,"")
-        .replace(/｜/g,"|")
+function escapeHtml(str) {
+    return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function cleanText(text) {
+    return String(text ?? "")
+        .replace(/【/g, "")
+        .replace(/】/g, "")
+        .replace(/\[/g, "")
+        .replace(/\]/g, "")
+        .replace(/｜/g, "|")
         .trim();
 }
 
-// 核心解错函数：无视数据库字段格式类型，强行兼容并将其安全切分为干净数组
 function dataToArray(fieldData) {
     if (!fieldData) return [];
-    if (Array.isArray(fieldData)) return fieldData;
-    if (typeof fieldData === 'string') {
-        if (fieldData.startsWith('[') && fieldData.endsWith(']')) {
-            try { return JSON.parse(fieldData); } catch(e) {}
+    if (Array.isArray(fieldData)) {
+        return fieldData.map(item => String(item).trim()).filter(Boolean);
+    }
+    if (typeof fieldData === "string") {
+        const trimmed = fieldData.trim();
+        if (!trimmed) return [];
+        if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            try {
+                const parsed = JSON.parse(trimmed);
+                if (Array.isArray(parsed)) {
+                    return parsed.map(item => String(item).trim()).filter(Boolean);
+                }
+            } catch (e) {
+                console.warn("JSON 数组解析回退:", trimmed);
+            }
         }
-        return fieldData.split(/[,，、|\s]+/).filter(Boolean);
+        // 优先按常见分隔符拆分，保留专有名词内部空格
+        if (/[,，、|\n\r]+/.test(trimmed)) {
+            return trimmed.split(/[,，、|\n\r]+/).map(s => s.trim()).filter(Boolean);
+        }
+        return trimmed.split(/\s+/).map(s => s.trim()).filter(Boolean);
     }
     return [];
 }
 
-function renderOptions(){
+function renderOptions() {
     const roleGrid = document.getElementById("roleGrid");
     const weaponGrid = document.getElementById("weaponGrid");
 
     roleGrid.innerHTML = "";
     weaponGrid.innerHTML = "";
 
-    roles.forEach(role=>{
-        roleGrid.innerHTML += `
-        <div class="item" onclick="selectItem(this,'${role}')">
-        ${role}
-        </div>
-        `;
+    roles.forEach(role => {
+        const div = document.createElement("div");
+        div.className = "item";
+        div.textContent = role;
+        div.onclick = () => selectItem(div, role);
+        roleGrid.appendChild(div);
     });
 
-    weapons.forEach(weapon=>{
-        weaponGrid.innerHTML += `
-        <div class="item" onclick="selectItem(this,'${weapon}')">
-        ${weapon}
-        </div>
-        `;
+    weapons.forEach(weapon => {
+        const div = document.createElement("div");
+        div.className = "item";
+        div.textContent = weapon;
+        div.onclick = () => selectItem(div, weapon);
+        weaponGrid.appendChild(div);
     });
 }
 
-function changeServer(btn,server){
-    document.querySelectorAll(".serverBtn").forEach(b=>b.classList.remove("active"));
+function changeServer(btn, server) {
+    document.querySelectorAll(".serverBtn").forEach(b => b.classList.remove("active"));
     btn.classList.add("active");
     currentServer = server;
-    searchAccount(); // 允许用户一点击区服按钮直接刷新筛选
+    searchAccount();
 }
 
-function selectItem(el,name){
+function selectItem(el, name) {
     el.classList.toggle("selected");
 
-    if(selected.includes(name)){
-        selected = selected.filter(i=>i!==name);
-    }else{
+    if (selected.includes(name)) {
+        selected = selected.filter(i => i !== name);
+    } else {
         selected.push(name);
     }
+    searchAccount();
 }
 
-async function loadAccounts(){
+async function loadAccounts() {
     const resultArea = document.getElementById("resultArea");
     resultArea.innerHTML = `<div style="font-size:28px;padding:30px;">正在加载账号...</div>`;
 
-    const { data,error } = await db
-        .from("accounts")
-        .select("*")
-        .order("id",{ascending:false});
+    try {
+        const { data, error } = await db
+            .from("accounts")
+            .select("*")
+            .order("id", { ascending: false });
 
-    if(error){
-        resultArea.innerHTML = `<div style="font-size:24px;color:red;padding:30px;">读取失败：${error.message}<br><br><small style="color:#aaa;font-size:16px;">提示：请前往 Supabase 检查 API 公开密钥(anon key)和项目 URL 网址是否复制无误，并确认 RLS 读权限已放行。</small></div>`;
-        return;
+        if (error) {
+            console.error("Supabase 查询返回错误:", error);
+            resultArea.innerHTML = `
+                <div style="font-size:24px;color:#f87171;padding:30px;line-height:1.6;">
+                    读取失败：${escapeHtml(error.message || "数据库查询异常")}（错误码：${escapeHtml(error.code || "无")}）
+                    <br><br>
+                    <small style="color:#cbd5e1;font-size:16px;">
+                        请求已到达 Supabase，请重点核对：1. <code>accounts</code> 数据表是否存在；2. RLS 是否已放行 <code>SELECT</code> 读权限；3. URL 与公开密钥是否属于同一项目。
+                    </small>
+                </div>`;
+            return;
+        }
+
+        accounts = data || [];
+        searchAccount();
+    } catch (err) {
+        console.error("网络请求异常 (Failed to fetch):", err);
+        resultArea.innerHTML = `
+            <div style="font-size:24px;color:#f87171;padding:30px;line-height:1.6;">
+                网络请求失败：${escapeHtml(err?.message || "Failed to fetch")}
+                <br><br>
+                <small style="color:#cbd5e1;font-size:16px;">
+                    请求未能成功送达 Supabase 服务器，请优先排查：1. Supabase 项目是否处于暂停（Paused）状态（免费版闲置 7 天会自动暂停）；2. 当前网络/代理是否能正常访问 <code>${escapeHtml(SUPABASE_URL)}</code>；3. 浏览器广告拦截器或隐私插件是否阻断了请求。
+                </small>
+            </div>`;
     }
-
-    accounts = data || [];
-    searchAccount(); // 初始化页面完毕后自动默认加载数据
 }
 
-function searchAccount(){
+function searchAccount() {
     const keyword = cleanText(document.getElementById("keyword").value);
     const resultArea = document.getElementById("resultArea");
 
     resultArea.innerHTML = "";
 
-    const result = accounts.filter(acc=>{
-
-        if(cleanText(acc.server) !== cleanText(currentServer)){
+    const result = accounts.filter(acc => {
+        if (cleanText(acc.server) !== cleanText(currentServer)) {
             return false;
         }
 
-        if(cleanText(acc.status) === "下架"){
+        if (cleanText(acc.status) === "下架") {
             return false;
         }
 
-        // 应用万能格式兼容层
         const accRoles = dataToArray(acc.roles);
         const accWeapons = dataToArray(acc.weapons);
 
-        if(keyword){
-            const hitRole = accRoles.some(r=>cleanText(r).includes(keyword));
-            const hitWeapon = accWeapons.some(w=>cleanText(w).includes(keyword));
+        if (keyword) {
+            const hitRole = accRoles.some(r => cleanText(r).includes(keyword));
+            const hitWeapon = accWeapons.some(w => cleanText(w).includes(keyword));
 
-            if(!hitRole && !hitWeapon){
+            if (!hitRole && !hitWeapon) {
                 return false;
             }
         }
 
-        for(let item of selected){
+        for (let item of selected) {
             const selectedItem = cleanText(item);
 
-            const hasRole = accRoles.some(r=>cleanText(r).includes(selectedItem));
-            const hasWeapon = accWeapons.some(w=>cleanText(w).includes(selectedItem));
+            const hasRole = accRoles.some(r => cleanText(r).includes(selectedItem));
+            const hasWeapon = accWeapons.some(w => cleanText(w).includes(selectedItem));
 
-            if(!hasRole && !hasWeapon){
+            if (!hasRole && !hasWeapon) {
                 return false;
             }
         }
@@ -380,40 +425,40 @@ function searchAccount(){
         return true;
     });
 
-    if(result.length===0){
+    if (result.length === 0) {
         resultArea.innerHTML = `<div style="font-size:30px;padding:50px;">未找到相关账号</div>`;
         return;
     }
 
-    result.forEach(acc=>{
+    result.forEach(acc => {
         let roleHTML = "";
         let weaponHTML = "";
 
         const accRoles = dataToArray(acc.roles);
         const accWeapons = dataToArray(acc.weapons);
 
-        accRoles.forEach(r=>{
+        accRoles.forEach(r => {
             let mingzuo = "";
             let roleName = String(r || "").trim();
 
             const match = roleName.match(/([0-6])命/);
 
-            if(match){
+            if (match) {
                 mingzuo = match[1];
-                roleName = roleName.replace(/[0-6]命/,"").replace(/[\(\)]/g, "").trim();
+                roleName = roleName.replace(/[0-6]命/, "").replace(/[\(\)（）]/g, "").trim();
             }
 
             roleHTML += `
             <span class="roleText">
-            ${roleName}${mingzuo ? ` ${mingzuo}命` : ""}
+            ${escapeHtml(roleName)}${mingzuo ? ` ${escapeHtml(mingzuo)}命` : ""}
             </span>
             `;
         });
 
-        accWeapons.forEach(w=>{
+        accWeapons.forEach(w => {
             weaponHTML += `
             <span class="weaponText">
-            ${w}
+            ${escapeHtml(w)}
             </span>
             `;
         });
@@ -422,17 +467,17 @@ function searchAccount(){
         <div class="card">
         <div class="cardTop">
         <div class="code">
-        编号：${acc.code || ""}
+        编号：${escapeHtml(acc.code || "")}
         </div>
         </div>
 
         <div class="info">
         <div class="server">
-        服务器：${acc.server || ""}
+        服务器：${escapeHtml(acc.server || "")}
         </div>
 
         <div class="level">
-        等级：${acc.level || ""}
+        等级：${escapeHtml(acc.level || "")}
         </div>
 
         <h3>角色信息</h3>
@@ -450,10 +495,10 @@ function searchAccount(){
     });
 }
 
-function clearSelect(){
+function clearSelect() {
     selected = [];
     document.getElementById("keyword").value = "";
-    document.querySelectorAll(".item").forEach(item=>{
+    document.querySelectorAll(".item").forEach(item => {
         item.classList.remove("selected");
     });
     searchAccount();
