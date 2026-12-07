@@ -185,6 +185,29 @@ margin-bottom:12px;
 font-size:22px;
 color:#ffd166;
 }
+
+.diagBox{
+margin-top:20px;
+padding:18px;
+border-radius:14px;
+background:#0b1220;
+border:1px solid #334155;
+color:#cbd5e1;
+font-size:16px;
+line-height:1.7;
+text-align:left;
+}
+
+.retryBtn{
+margin-top:16px;
+padding:10px 24px;
+font-size:18px;
+border:none;
+border-radius:10px;
+cursor:pointer;
+background:#2563eb;
+color:white;
+}
 </style>
 </head>
 
@@ -236,12 +259,22 @@ style="background:linear-gradient(45deg,#dc2626,#ef4444);">
 
 <script>
 // ==================== 1. 核心凭证与配置 ====================
+// 如需更换为 Supabase 后台最新项目地址和公开密钥，请直接替换下方引号内容
 const SUPABASE_URL = "https://yhjndqlaklzlqlcryeno.supabase.co";
-
-// ⚠️ 若确认当前密钥无效或过期，请前往 Supabase 后台 Project Settings -> Data API / API Keys 重新复制公开密钥替换
 const SUPABASE_KEY = "sb_publishable_is-upvPPX51nbYIHAg-4cw_SoQABR6h";
 
-const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+function fetchWithTimeout(url, options = {}, timeoutMs = 10000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    return fetch(url, { ...options, signal: controller.signal })
+        .finally(() => clearTimeout(timer));
+}
+
+const db = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+    global: {
+        fetch: fetchWithTimeout
+    }
+});
 
 let currentServer = "亚服";
 let selected = [];
@@ -295,7 +328,6 @@ function dataToArray(fieldData) {
                 console.warn("JSON 数组解析回退:", trimmed);
             }
         }
-        // 优先按常见分隔符拆分，保留专有名词内部空格
         if (/[,，、|\n\r]+/.test(trimmed)) {
             return trimmed.split(/[,，、|\n\r]+/).map(s => s.trim()).filter(Boolean);
         }
@@ -359,12 +391,16 @@ async function loadAccounts() {
         if (error) {
             console.error("Supabase 查询返回错误:", error);
             resultArea.innerHTML = `
-                <div style="font-size:24px;color:#f87171;padding:30px;line-height:1.6;">
+                <div style="grid-column:1/-1;font-size:24px;color:#f87171;padding:30px;line-height:1.6;">
                     读取失败：${escapeHtml(error.message || "数据库查询异常")}（错误码：${escapeHtml(error.code || "无")}）
-                    <br><br>
-                    <small style="color:#cbd5e1;font-size:16px;">
-                        请求已到达 Supabase，请重点核对：1. <code>accounts</code> 数据表是否存在；2. RLS 是否已放行 <code>SELECT</code> 读权限；3. URL 与公开密钥是否属于同一项目。
-                    </small>
+                    <div class="diagBox">
+                        <strong>服务端已响应，请核对：</strong><br>
+                        1. 是否存在 <code>accounts</code> 数据表；<br>
+                        2. <code>accounts</code> 表 RLS 是否已放行 <code>SELECT</code> 读权限；<br>
+                        3. 当前 <code>SUPABASE_URL</code> 与 <code>SUPABASE_KEY</code> 是否属于同一项目。
+                        <br>
+                        <button class="retryBtn" onclick="loadAccounts()">重新加载</button>
+                    </div>
                 </div>`;
             return;
         }
@@ -372,14 +408,19 @@ async function loadAccounts() {
         accounts = data || [];
         searchAccount();
     } catch (err) {
-        console.error("网络请求异常 (Failed to fetch):", err);
+        console.error("网络层请求失败:", err);
+        const isTimeout = err?.name === "AbortError";
         resultArea.innerHTML = `
-            <div style="font-size:24px;color:#f87171;padding:30px;line-height:1.6;">
-                网络请求失败：${escapeHtml(err?.message || "Failed to fetch")}
-                <br><br>
-                <small style="color:#cbd5e1;font-size:16px;">
-                    请求未能成功送达 Supabase 服务器，请优先排查：1. Supabase 项目是否处于暂停（Paused）状态（免费版闲置 7 天会自动暂停）；2. 当前网络/代理是否能正常访问 <code>${escapeHtml(SUPABASE_URL)}</code>；3. 浏览器广告拦截器或隐私插件是否阻断了请求。
-                </small>
+            <div style="grid-column:1/-1;font-size:24px;color:#f87171;padding:30px;line-height:1.6;">
+                ${isTimeout ? "连接超时（10秒内未收到响应）" : "网络请求失败"}：${escapeHtml(err?.message || "Failed to fetch")}
+                <div class="diagBox">
+                    <strong>域名未解析 / 连接中断，请优先处理：</strong><br>
+                    1. <strong>检查 VPN 节点与 DNS 设置</strong>：切换 VPN 节点或模式，调整 DNS 解析选项后刷新测试；<br>
+                    2. <strong>核对项目 URL</strong>：前往 Supabase 控制台确认项目状态正常，且 <code>SUPABASE_URL</code> 与后台 Project URL 一致；<br>
+                    3. <strong>排查浏览器扩展</strong>：尝试关闭广告/隐私插件或使用无痕窗口。
+                    <br>
+                    <button class="retryBtn" onclick="loadAccounts()">重新连接</button>
+                </div>
             </div>`;
     }
 }
@@ -426,7 +467,7 @@ function searchAccount() {
     });
 
     if (result.length === 0) {
-        resultArea.innerHTML = `<div style="font-size:30px;padding:50px;">未找到相关账号</div>`;
+        resultArea.innerHTML = `<div style="grid-column:1/-1;font-size:30px;padding:50px;">未找到相关账号</div>`;
         return;
     }
 
